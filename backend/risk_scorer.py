@@ -16,7 +16,8 @@ class CommitEvent:
     patterns_found: list[str]
     reasoning: str
     categories: list[str]
-    status: str  # "passed" | "reverted" | "error"
+    status: str  # "passed" | "reverted" | "revert-failed" | "revert-abandoned" | "error"
+    revert_error: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -32,6 +33,7 @@ class CommitEvent:
             "reasoning": self.reasoning,
             "categories": self.categories,
             "status": self.status,
+            "revert_error": self.revert_error,
         }
 
 
@@ -42,14 +44,17 @@ def compute_and_act(
     message: str,
     analysis: dict,
     threshold: float,
+    static_weight: float = 0.4,
+    llm_weight: float = 0.6,
 ) -> CommitEvent:
     ast_score = analysis["ast_score"]
     llm_score = analysis["llm_score"]
 
-    # LLM-weighted combination
-    final_score = round(0.4 * ast_score + 0.6 * llm_score, 2)
+    final_score = round(static_weight * ast_score + llm_weight * llm_score, 2)
 
     status = "passed"
+    revert_error = None
+
     if final_score >= threshold:
         try:
             subprocess.run(
@@ -60,7 +65,8 @@ def compute_and_act(
             )
             status = "reverted"
         except subprocess.CalledProcessError as e:
-            status = f"revert-failed: {e.stderr.decode()[:100]}"
+            status = "revert-failed"
+            revert_error = e.stderr.decode()[:200].strip()
 
     return CommitEvent(
         sha=sha,
@@ -75,4 +81,5 @@ def compute_and_act(
         reasoning=analysis["reasoning"],
         categories=analysis["categories"],
         status=status,
+        revert_error=revert_error,
     )

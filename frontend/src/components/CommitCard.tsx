@@ -34,6 +34,8 @@ export function CommitCard({ event }: { event: CommitEvent }) {
   const [expanded, setExpanded] = useState(false);
   const borderColor = scoreColor(event.final_score);
   const isReverted = event.status === "reverted";
+  const isRevertFailed = event.status === "revert-failed";
+  const isAbandoned = event.status === "revert-abandoned";
 
   return (
     <div
@@ -51,7 +53,7 @@ export function CommitCard({ event }: { event: CommitEvent }) {
         {/* Status badge */}
         <span
           style={{
-            background: isReverted ? "var(--red)" : "var(--green)",
+            background: isReverted || isRevertFailed || isAbandoned ? "var(--red)" : "var(--green)",
             color: "#fff",
             borderRadius: 4,
             padding: "2px 6px",
@@ -61,7 +63,13 @@ export function CommitCard({ event }: { event: CommitEvent }) {
             flexShrink: 0,
           }}
         >
-          {isReverted ? "⚡ REVERTED" : "✓ PASSED"}
+          {isReverted
+            ? "⚡ REVERTED"
+            : isRevertFailed
+            ? "⚠ REVERT FAILED"
+            : isAbandoned
+            ? "✗ ABANDONED"
+            : "✓ PASSED"}
         </span>
 
         {/* Commit info */}
@@ -170,9 +178,10 @@ export function CommitCard({ event }: { event: CommitEvent }) {
             </p>
           </div>
 
-          {event.status.startsWith("revert-failed") && (
+          {(isRevertFailed || isAbandoned) && event.revert_error && (
             <div style={{ marginTop: 8, color: "var(--red)", fontSize: 12 }}>
-              Revert error: {event.status.replace("revert-failed: ", "")}
+              {isAbandoned ? "Abandoned after 3 retries — " : "Revert error: "}
+              {event.revert_error}
             </div>
           )}
         </div>

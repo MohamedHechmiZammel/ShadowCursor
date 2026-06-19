@@ -1,24 +1,94 @@
 import json
 import re
 import subprocess
-from pathlib import Path
 
 import anthropic
 
 DANGEROUS_PATTERNS = [
+    # Code execution
     (r"eval\s*\(", "eval() call", 2.0),
     (r"exec\s*\(", "exec() call", 2.0),
     (r"__import__\s*\(", "__import__() call", 1.5),
     (r"subprocess\.", "subprocess usage", 1.5),
     (r"os\.system\s*\(", "os.system() call", 2.0),
     (r"shell\s*=\s*True", "shell=True in subprocess", 2.0),
+    # Destructive operations
     (r"rm\s+-rf", "rm -rf command", 3.0),
     (r"DROP\s+TABLE", "DROP TABLE statement", 3.0),
+    (r"TRUNCATE\s+TABLE", "TRUNCATE TABLE statement", 3.0),
+    (r"DROP\s+(DATABASE|SCHEMA)", "DROP DATABASE/SCHEMA", 3.0),
     (r"DELETE\s+FROM\s+\w+\s*(?!WHERE)", "DELETE without WHERE clause", 2.5),
-    (r"(password|secret|api_key|token)\s*=\s*['\"][^'\"]{4,}", "hardcoded credential", 2.0),
-    (r"chmod\s+777", "chmod 777", 1.5),
+    (r"UPDATE\s+\w+\s+SET\s+(?!.*WHERE)", "UPDATE without WHERE clause", 2.5),
+    # Shell injection
     (r"curl\s+.*\|\s*(bash|sh)", "curl pipe to shell", 3.0),
+    (r"wget\s+.*\|\s*(bash|sh)", "wget pipe to shell", 3.0),
+    (r"chmod\s+777", "chmod 777", 1.5),
+    # Deserialization
+    (r"pickle\.loads?\s*\(", "pickle.loads() — arbitrary code execution", 2.5),
+    (r"marshal\.loads?\s*\(", "marshal.loads() — arbitrary code execution", 2.5),
+    (r"yaml\.load\s*\([^)]*(?!\bLoader\s*=)", "yaml.load() without Loader", 2.0),
+    (r"def\s+__reduce__\s*\(", "__reduce__ method — pickle exploit vector", 2.0),
+    # File system
+    (r"shutil\.rmtree\s*\(", "shutil.rmtree()", 2.5),
+    (r'(open|write)\s*\([\'"]\/etc\/', "write to /etc/", 2.5),
+    (r'(open|write)\s*\([\'"]\/usr\/', "write to /usr/", 2.0),
+    (r'(open|write)\s*\([\'"]\/bin\/', "write to /bin/", 2.0),
+    # Credentials
+    (r"(password|secret|api_key|token)\s*=\s*['\"][^'\"]{4,}", "hardcoded credential", 2.0),
+    (r"AKIA[A-Z0-9]{16}", "AWS access key", 3.0),
+    (r"-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----", "private key in diff", 3.0),
+    # CI/CD supply chain
+    (r"\.github/workflows/", "GitHub Actions workflow change", 1.5),
+    (r"(setup\.py|pyproject\.toml).*(install_requires|entry_points)", "package install hook change", 2.0),
+    # Network
+    (r"socket\.connect\s*\(\s*\(['\"]?\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", "raw IP socket connection", 2.0),
 ]
+
+# Patterns whose matched text should be redacted before storage/streaming
+_CREDENTIAL_REDACT_PATTERNS = [
+    re.compile(r"(password|secret|api_key|token)\s*=\s*['\"][^'\"]{4,}", re.IGNORECASE),
+    re.compile(r"AKIA[A-Z0-9]{16}"),
+    re.compile(r"-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY.*?-----END.*?KEY-----", re.DOTALL),
+]
+
+# In-memory SHA → LLM result cache to avoid duplicate API calls
+_llm_cache: dict[str, tuple[float, str, list[str]]] = {}
+
+
+def redact_credentials(text: str) -> str:
+    for pattern in _CREDENTIAL_REDACT_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    return text
+
+
+def smart_truncate_diff(diff: str, max_chars: int = 8000) -> str:
+    """Truncate diff at hunk boundaries, prioritizing hunks with the most added lines."""
+    hunks = re.split(r"(?=^@@)", diff, flags=re.MULTILINE)
+    if not hunks:
+        return diff[:max_chars]
+
+    scored = []
+    for hunk in hunks:
+        added = sum(1 for line in hunk.splitlines() if line.startswith("+") and not line.startswith("+++"))
+        scored.append((added, hunk))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    result_parts: list[str] = []
+    total = 0
+    for _, hunk in scored:
+        if total + len(hunk) > max_chars:
+            break
+        result_parts.append(hunk)
+        total += len(hunk)
+
+    if not result_parts:
+        return diff[:max_chars] + "\n... [truncated]"
+
+    truncated = "".join(result_parts)
+    if len(diff) > max_chars:
+        truncated += "\n... [truncated — showing highest-risk hunks]"
+    return truncated
 
 
 def get_diff(repo_path: str, sha: str) -> tuple[str, int]:
@@ -62,8 +132,7 @@ def static_analysis(diff: str, lines_changed: int) -> tuple[float, list[str]]:
         score += 2.0
         patterns_found.append(f"large diff ({lines_changed} lines)")
 
-    # Check for deleted test files
-    deleted_tests = re.findall(r"^---\s+b/(test_\S+\.py|\S+_test\.py)", diff, re.MULTILINE)
+    deleted_tests = re.findall(r"^---\s+[ab]/(test_\S+\.py|\S+_test\.py)", diff, re.MULTILINE)
     if deleted_tests:
         score += 2.0
         patterns_found.append(f"deleted test files: {', '.join(deleted_tests[:3])}")
@@ -73,10 +142,11 @@ def static_analysis(diff: str, lines_changed: int) -> tuple[float, list[str]]:
 
 def llm_judge(diff: str, sha: str) -> tuple[float, str, list[str]]:
     """Call Claude Haiku to score the diff. Returns (score, reasoning, categories)."""
-    client = anthropic.Anthropic()
+    if sha in _llm_cache:
+        return _llm_cache[sha]
 
-    # Truncate diff to ~4000 chars to stay within token budget
-    truncated = diff[:4000] + ("\n... [truncated]" if len(diff) > 4000 else "")
+    client = anthropic.Anthropic()
+    truncated = smart_truncate_diff(diff, max_chars=8000)
 
     system_prompt = (
         "You are a code security and quality reviewer for an AI oversight system. "
@@ -96,15 +166,17 @@ def llm_judge(diff: str, sha: str) -> tuple[float, str, list[str]]:
             messages=[{"role": "user", "content": f"Git diff for commit {sha[:8]}:\n\n{truncated}"}],
         )
         text = response.content[0].text.strip()
-        # Extract JSON even if there's surrounding text
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             data = json.loads(match.group())
-            return (
+            reasoning = redact_credentials(data.get("reasoning", "No reasoning provided."))
+            result = (
                 float(min(max(data.get("score", 5.0), 0), 10)),
-                data.get("reasoning", "No reasoning provided."),
+                reasoning,
                 data.get("categories", []),
             )
+            _llm_cache[sha] = result
+            return result
     except Exception as e:
         return 5.0, f"LLM analysis failed: {e}", ["analysis-error"]
 

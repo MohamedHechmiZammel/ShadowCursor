@@ -3,4 +3,8 @@ uvicorn[standard]
 sse-starlette
 anthropic
 python-dotenv
-gitpython
+aiosqlite
+slowapi
+pytest
+pytest-asyncio
+httpx

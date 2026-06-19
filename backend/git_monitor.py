@@ -1,13 +1,20 @@
 import asyncio
+import re
 import subprocess
 from pathlib import Path
 
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
-async def monitor_repo(repo_path: str, commit_queue: asyncio.Queue, poll_interval: float = 3.0):
+
+async def monitor_repo(
+    repo_path: str,
+    commit_queue: asyncio.Queue,
+    base_interval: float = 3.0,
+) -> None:
     seen: set[str] = set()
     path = Path(repo_path)
 
-    # Seed seen set with existing commits so we don't re-analyze history on startup
+    # Seed seen set with existing commits to avoid re-analyzing history on startup
     try:
         result = subprocess.run(
             ["git", "log", "--format=%H", "-50"],
@@ -20,8 +27,11 @@ async def monitor_repo(repo_path: str, commit_queue: asyncio.Queue, poll_interva
     except subprocess.CalledProcessError:
         pass
 
+    interval = base_interval
+    consecutive_empty = 0
+
     while True:
-        await asyncio.sleep(poll_interval)
+        await asyncio.sleep(interval)
         try:
             result = subprocess.run(
                 ["git", "log", "--format=%H %ae %s", "-20"],
@@ -37,25 +47,40 @@ async def monitor_repo(repo_path: str, commit_queue: asyncio.Queue, poll_interva
                 if len(parts) < 3:
                     continue
                 sha, author, message = parts[0], parts[1], parts[2]
+                if not _SHA_RE.match(sha):
+                    continue
                 if sha not in seen:
                     seen.add(sha)
                     new_commits.append((sha, author, message))
 
-            for sha, author, message in new_commits:
-                await commit_queue.put((sha, author, message))
+            if new_commits:
+                consecutive_empty = 0
+                interval = base_interval
+                for sha, author, message in new_commits:
+                    await commit_queue.put((sha, author, message))
+            else:
+                consecutive_empty += 1
+                interval = min(base_interval * (1.2 ** consecutive_empty), 60.0)
+
         except subprocess.CalledProcessError:
             pass
 
 
-def install_post_commit_hook(repo_path: str, backend_url: str = "http://localhost:8000"):
+def install_post_commit_hook(
+    repo_path: str,
+    backend_url: str = "http://localhost:8000",
+    api_key: str = "",
+) -> None:
     """Install a git post-commit hook that hits the backend immediately on commit."""
     hook_path = Path(repo_path) / ".git" / "hooks" / "post-commit"
+    auth_header = f'-H "X-Api-Key: {api_key}"' if api_key else ""
     hook_script = f"""#!/bin/sh
 SHA=$(git rev-parse HEAD)
 AUTHOR=$(git log -1 --format="%ae" HEAD)
 MESSAGE=$(git log -1 --format="%s" HEAD)
 curl -s -X POST "{backend_url}/hook" \\
   -H "Content-Type: application/json" \\
+  {auth_header} \\
   -d "{{\"sha\": \"$SHA\", \"author\": \"$AUTHOR\", \"message\": \"$MESSAGE\"}}" &
 """
     hook_path.write_text(hook_script)

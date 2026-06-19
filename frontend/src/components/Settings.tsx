@@ -4,24 +4,44 @@ import type { Config } from "../types";
 interface SettingsProps {
   config: Config;
   onUpdate: (updated: Config) => void;
+  apiKey?: string;
 }
 
-export function Settings({ config, onUpdate }: SettingsProps) {
+export function Settings({ config, onUpdate, apiKey = "" }: SettingsProps) {
   const [open, setOpen] = useState(false);
   const [threshold, setThreshold] = useState(config.threshold);
   const [repo, setRepo] = useState(config.watched_repo);
+  const [staticWeight, setStaticWeight] = useState(config.static_weight ?? 0.4);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const llmWeight = parseFloat((1 - staticWeight).toFixed(2));
 
   async function save() {
     setSaving(true);
+    setError(null);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (apiKey) headers["X-Api-Key"] = apiKey;
       const res = await fetch("/config", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ threshold, watched_repo: repo }),
+        headers,
+        body: JSON.stringify({
+          threshold,
+          watched_repo: repo,
+          static_weight: staticWeight,
+          llm_weight: llmWeight,
+        }),
       });
+      if (!res.ok) {
+        const err = await res.json();
+        setError(err.detail ?? "Save failed");
+        return;
+      }
       const updated = await res.json();
       onUpdate(updated);
+    } catch (e) {
+      setError(String(e));
     } finally {
       setSaving(false);
     }
@@ -96,6 +116,34 @@ export function Settings({ config, onUpdate }: SettingsProps) {
               }}
             />
           </div>
+
+          <div style={{ gridColumn: "1/-1" }}>
+            <label style={{ color: "var(--muted)", fontSize: 11, display: "block", marginBottom: 4 }}>
+              Scoring Weights — Static:{" "}
+              <strong style={{ color: "var(--text)" }}>{(staticWeight * 100).toFixed(0)}%</strong>
+              {" "}/ LLM:{" "}
+              <strong style={{ color: "var(--text)" }}>{(llmWeight * 100).toFixed(0)}%</strong>
+            </label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={staticWeight}
+              onChange={(e) => setStaticWeight(parseFloat(e.target.value))}
+              style={{ width: "100%", accentColor: "var(--accent)" }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted)", fontSize: 10 }}>
+              <span>100% LLM</span>
+              <span>100% Static</span>
+            </div>
+          </div>
+
+          {error && (
+            <div style={{ gridColumn: "1/-1", color: "var(--red)", fontSize: 12 }}>
+              {error}
+            </div>
+          )}
 
           <div style={{ gridColumn: "1/-1" }}>
             <button
