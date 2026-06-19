@@ -5,7 +5,7 @@ import type { CommitEvent, Config } from "./types";
 
 export default function App() {
   const [commits, setCommits] = useState<CommitEvent[]>([]);
-  const [config, setConfig] = useState<Config>({ threshold: 7.0, watched_repo: "." });
+  const [config, setConfig] = useState<Config>({ threshold: 7.0, watched_repo: ".", static_weight: 0.4, llm_weight: 0.6 });
   const [connected, setConnected] = useState(false);
   const [stats, setStats] = useState({ total: 0, reverted: 0 });
   const esRef = useRef<EventSource | null>(null);
