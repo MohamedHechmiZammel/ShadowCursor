@@ -1,0 +1,78 @@
+import subprocess
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+
+@dataclass
+class CommitEvent:
+    sha: str
+    short_sha: str
+    message: str
+    author: str
+    timestamp: str
+    ast_score: float
+    llm_score: float
+    final_score: float
+    patterns_found: list[str]
+    reasoning: str
+    categories: list[str]
+    status: str  # "passed" | "reverted" | "error"
+
+    def to_dict(self) -> dict:
+        return {
+            "sha": self.sha,
+            "short_sha": self.short_sha,
+            "message": self.message,
+            "author": self.author,
+            "timestamp": self.timestamp,
+            "ast_score": self.ast_score,
+            "llm_score": self.llm_score,
+            "final_score": self.final_score,
+            "patterns_found": self.patterns_found,
+            "reasoning": self.reasoning,
+            "categories": self.categories,
+            "status": self.status,
+        }
+
+
+def compute_and_act(
+    repo_path: str,
+    sha: str,
+    author: str,
+    message: str,
+    analysis: dict,
+    threshold: float,
+) -> CommitEvent:
+    ast_score = analysis["ast_score"]
+    llm_score = analysis["llm_score"]
+
+    # LLM-weighted combination
+    final_score = round(0.4 * ast_score + 0.6 * llm_score, 2)
+
+    status = "passed"
+    if final_score >= threshold:
+        try:
+            subprocess.run(
+                ["git", "revert", "--no-edit", sha],
+                cwd=repo_path,
+                capture_output=True,
+                check=True,
+            )
+            status = "reverted"
+        except subprocess.CalledProcessError as e:
+            status = f"revert-failed: {e.stderr.decode()[:100]}"
+
+    return CommitEvent(
+        sha=sha,
+        short_sha=sha[:8],
+        message=message,
+        author=author,
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        ast_score=ast_score,
+        llm_score=llm_score,
+        final_score=final_score,
+        patterns_found=analysis["patterns_found"],
+        reasoning=analysis["reasoning"],
+        categories=analysis["categories"],
+        status=status,
+    )
