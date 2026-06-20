@@ -51,10 +51,12 @@ limiter = Limiter(key_func=get_remote_address)
 
 
 def get_repo_path() -> str:
+    """Return the currently configured watched repo path."""
     return config["watched_repo"]
 
 
 async def _broadcast() -> None:
+    """Fan out each SSE event to all active subscriber queues, dropping events for slow consumers."""
     while True:
         event_dict = await sse_queue.get()
         for sub in list(subscribers):
@@ -65,6 +67,7 @@ async def _broadcast() -> None:
 
 
 async def process_commits() -> None:
+    """Drain commit_queue and process each commit concurrently (max 3 in-flight via semaphore)."""
     semaphore = asyncio.Semaphore(3)
 
     async def process_one(sha: str, author: str, message: str) -> None:
@@ -73,15 +76,16 @@ async def process_commits() -> None:
                 if db is not None and await sha_exists(db, sha):
                     return
                 analysis = await asyncio.to_thread(analyze_commit, config["watched_repo"], sha)
-                event = compute_and_act(
-                    repo_path=config["watched_repo"],
-                    sha=sha,
-                    author=author,
-                    message=message,
-                    analysis=analysis,
-                    threshold=config["threshold"],
-                    static_weight=config["static_weight"],
-                    llm_weight=config["llm_weight"],
+                event = await asyncio.to_thread(
+                    compute_and_act,
+                    config["watched_repo"],
+                    sha,
+                    author,
+                    message,
+                    analysis,
+                    config["threshold"],
+                    config["static_weight"],
+                    config["llm_weight"],
                 )
             except Exception as e:
                 from datetime import datetime, timezone
@@ -112,13 +116,19 @@ async def process_commits() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Start background tasks on startup and cancel them on shutdown."""
     global db
     db = await init_db()
-    asyncio.create_task(monitor_repo(get_repo_path, commit_queue))
-    asyncio.create_task(process_commits())
-    asyncio.create_task(_broadcast())
-    asyncio.create_task(retry_failed_reverts(db, get_repo_path, sse_queue))
+    tasks = [
+        asyncio.create_task(monitor_repo(get_repo_path, commit_queue)),
+        asyncio.create_task(process_commits()),
+        asyncio.create_task(_broadcast()),
+        asyncio.create_task(retry_failed_reverts(db, get_repo_path, sse_queue)),
+    ]
     yield
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     await db.close()
 
 
@@ -136,6 +146,7 @@ app.add_middleware(
 # --- Auth dependency ---
 
 async def verify_api_key(x_api_key: str = Header(default="")) -> None:
+    """Reject requests with a wrong or missing X-Api-Key header when SHADOWCURSOR_API_KEY is set."""
     if API_KEY and x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
@@ -143,6 +154,7 @@ async def verify_api_key(x_api_key: str = Header(default="")) -> None:
 # --- Path validation ---
 
 def _validate_repo_path(path: str) -> str:
+    """Resolve and validate that path exists and is a git repository."""
     p = Path(path).resolve()
     if not p.exists():
         raise HTTPException(status_code=400, detail=f"Path does not exist: {p}")
@@ -155,6 +167,7 @@ def _validate_repo_path(path: str) -> str:
 
 @app.get("/health")
 async def health_check():
+    """Return service health, uptime, queue depth, and subscriber count."""
     return {
         "status": "healthy",
         "uptime_seconds": round(time.time() - _start_time),
@@ -166,6 +179,7 @@ async def health_check():
 
 @app.get("/events")
 async def sse_events(request: Request):
+    """Stream commit analysis events to the caller as Server-Sent Events."""
     subscriber: asyncio.Queue = asyncio.Queue(maxsize=50)
     subscribers.append(subscriber)
 
@@ -194,6 +208,7 @@ async def get_commits(
     author: str | None = Query(default=None),
     since: str | None = Query(default=None),
 ):
+    """Return paginated commit history with optional filters for status, author, and timestamp."""
     if db is None:
         return []
     return await load_commits(db, limit=limit, offset=offset, status=status, author=author, since=since)
@@ -201,6 +216,7 @@ async def get_commits(
 
 @app.get("/config")
 async def get_config():
+    """Return the current runtime configuration."""
     return config
 
 
@@ -213,11 +229,17 @@ class ConfigUpdate(BaseModel):
 
 @app.patch("/config", dependencies=[Depends(verify_api_key)])
 async def update_config(update: ConfigUpdate):
+    """Partially update runtime configuration; both weights must be supplied together and sum to 1.0."""
     if update.threshold is not None:
         config["threshold"] = float(update.threshold)
     if update.watched_repo is not None:
         config["watched_repo"] = _validate_repo_path(update.watched_repo)
-    if update.static_weight is not None and update.llm_weight is not None:
+    if update.static_weight is not None or update.llm_weight is not None:
+        if update.static_weight is None or update.llm_weight is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Both static_weight and llm_weight must be provided together",
+            )
         if abs(update.static_weight + update.llm_weight - 1.0) > 0.001:
             raise HTTPException(status_code=400, detail="static_weight + llm_weight must equal 1.0")
         config["static_weight"] = update.static_weight

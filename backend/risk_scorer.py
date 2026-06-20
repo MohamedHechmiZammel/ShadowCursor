@@ -20,6 +20,7 @@ class CommitEvent:
     revert_error: str | None = None
 
     def to_dict(self) -> dict:
+        """Serialize the event to a JSON-safe dict for SSE streaming and database storage."""
         return {
             "sha": self.sha,
             "short_sha": self.short_sha,
@@ -47,6 +48,7 @@ def compute_and_act(
     static_weight: float = 0.4,
     llm_weight: float = 0.6,
 ) -> CommitEvent:
+    """Combine static and LLM scores, auto-revert if above threshold, and return a CommitEvent."""
     ast_score = analysis["ast_score"]
     llm_score = analysis["llm_score"]
 
@@ -61,12 +63,17 @@ def compute_and_act(
                 ["git", "revert", "--no-edit", sha],
                 cwd=repo_path,
                 capture_output=True,
+                text=True,
                 check=True,
+                timeout=30,
             )
             status = "reverted"
+        except subprocess.TimeoutExpired:
+            status = "revert-failed"
+            revert_error = "git revert timed out after 30s"
         except subprocess.CalledProcessError as e:
             status = "revert-failed"
-            revert_error = e.stderr.decode()[:200].strip()
+            revert_error = (e.stderr or "")[:200].strip()
 
     return CommitEvent(
         sha=sha,

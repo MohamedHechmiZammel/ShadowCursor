@@ -4,6 +4,8 @@ services:
     env_file: .env
     environment:
       DB_PATH: /data/shadowcursor.db
+      # When running via Docker, the frontend is served at :3000 (nginx).
+      # For local dev (vite), override CORS_ORIGINS=http://localhost:5173 in .env.
       CORS_ORIGINS: http://localhost:3000
     volumes:
       - shadowcursor-data:/data

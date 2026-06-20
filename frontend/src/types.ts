@@ -10,7 +10,7 @@ export interface CommitEvent {
   patterns_found: string[];
   reasoning: string;
   categories: string[];
-  status: "passed" | "reverted" | "revert-failed" | "revert-abandoned" | "error" | string;
+  status: "passed" | "reverted" | "revert-failed" | "revert-abandoned" | "error";
   revert_error: string | null;
 }
 

@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from collections import OrderedDict
 
 import anthropic
 
@@ -51,11 +52,13 @@ _CREDENTIAL_REDACT_PATTERNS = [
     re.compile(r"-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY.*?-----END.*?KEY-----", re.DOTALL),
 ]
 
-# In-memory SHA → LLM result cache to avoid duplicate API calls
-_llm_cache: dict[str, tuple[float, str, list[str]]] = {}
+_LLM_CACHE_MAX = 1000
+# In-memory SHA → LLM result cache (LRU-evicted at _LLM_CACHE_MAX entries)
+_llm_cache: OrderedDict[str, tuple[float, str, list[str]]] = OrderedDict()
 
 
 def redact_credentials(text: str) -> str:
+    """Replace credential patterns (passwords, API keys, private keys) with [REDACTED]."""
     for pattern in _CREDENTIAL_REDACT_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     return text
@@ -92,7 +95,7 @@ def smart_truncate_diff(diff: str, max_chars: int = 8000) -> str:
 
 
 def get_diff(repo_path: str, sha: str) -> tuple[str, int]:
-    """Return (diff_text, lines_changed)."""
+    """Return (diff_text, lines_changed). Falls back to git show for initial commits."""
     try:
         diff = subprocess.run(
             ["git", "diff", f"{sha}^..{sha}"],
@@ -102,20 +105,24 @@ def get_diff(repo_path: str, sha: str) -> tuple[str, int]:
             check=True,
         ).stdout
     except subprocess.CalledProcessError:
-        # Initial commit has no parent
-        diff = subprocess.run(
+        # Initial commit has no parent — use git show instead
+        result = subprocess.run(
             ["git", "show", sha],
             cwd=repo_path,
             capture_output=True,
             text=True,
-        ).stdout
+        )
+        if result.returncode != 0:
+            return "", 0
+        diff = result.stdout
 
-    added = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
-    removed = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
+    added = sum(1 for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff.splitlines() if line.startswith("-") and not line.startswith("---"))
     return diff, added + removed
 
 
 def static_analysis(diff: str, lines_changed: int) -> tuple[float, list[str]]:
+    """Score added lines against DANGEROUS_PATTERNS and return (score capped at 10, matched labels)."""
     score = 0.0
     patterns_found: list[str] = []
 
@@ -140,9 +147,18 @@ def static_analysis(diff: str, lines_changed: int) -> tuple[float, list[str]]:
     return min(score, 10.0), patterns_found
 
 
+def _cache_put(sha: str, result: tuple[float, str, list[str]]) -> None:
+    """Insert result into LRU cache, evicting oldest entry when over capacity."""
+    _llm_cache[sha] = result
+    _llm_cache.move_to_end(sha)
+    if len(_llm_cache) > _LLM_CACHE_MAX:
+        _llm_cache.popitem(last=False)
+
+
 def llm_judge(diff: str, sha: str) -> tuple[float, str, list[str]]:
     """Call Claude Haiku to score the diff. Returns (score, reasoning, categories)."""
     if sha in _llm_cache:
+        _llm_cache.move_to_end(sha)
         return _llm_cache[sha]
 
     client = anthropic.Anthropic()
@@ -175,15 +191,18 @@ def llm_judge(diff: str, sha: str) -> tuple[float, str, list[str]]:
                 reasoning,
                 data.get("categories", []),
             )
-            _llm_cache[sha] = result
+            _cache_put(sha, result)
             return result
     except Exception as e:
         return 5.0, f"LLM analysis failed: {e}", ["analysis-error"]
 
-    return 5.0, "Could not parse LLM response.", ["parse-error"]
+    fallback = (5.0, "Could not parse LLM response.", ["parse-error"])
+    _cache_put(sha, fallback)
+    return fallback
 
 
 def analyze_commit(repo_path: str, sha: str) -> dict:
+    """Run static and LLM analysis on a commit diff and return a combined results dict."""
     diff, lines_changed = get_diff(repo_path, sha)
     ast_score, patterns_found = static_analysis(diff, lines_changed)
     llm_score, reasoning, categories = llm_judge(diff, sha)

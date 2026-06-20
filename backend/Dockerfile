@@ -8,7 +8,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN mkdir -p /data
+RUN mkdir -p /data && \
+    useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app /data
+
+USER appuser
 
 EXPOSE 8000
 

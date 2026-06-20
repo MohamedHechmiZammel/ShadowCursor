@@ -9,6 +9,7 @@ function scoreColor(score: number): string {
 
 function ScoreBar({ label, value }: { label: string; value: number }) {
   const color = scoreColor(value);
+  const pct = Math.max(0, Math.min(100, (value / 10) * 100));
   return (
     <div style={{ marginBottom: 4 }}>
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
@@ -18,7 +19,7 @@ function ScoreBar({ label, value }: { label: string; value: number }) {
       <div style={{ background: "var(--border)", borderRadius: 4, height: 4, overflow: "hidden" }}>
         <div
           style={{
-            width: `${(value / 10) * 100}%`,
+            width: `${pct}%`,
             height: "100%",
             background: color,
             borderRadius: 4,
@@ -36,6 +37,7 @@ export function CommitCard({ event }: { event: CommitEvent }) {
   const isReverted = event.status === "reverted";
   const isRevertFailed = event.status === "revert-failed";
   const isAbandoned = event.status === "revert-abandoned";
+  const isError = event.status === "error";
 
   return (
     <div
@@ -53,7 +55,7 @@ export function CommitCard({ event }: { event: CommitEvent }) {
         {/* Status badge */}
         <span
           style={{
-            background: isReverted || isRevertFailed || isAbandoned ? "var(--red)" : "var(--green)",
+            background: isReverted || isRevertFailed || isAbandoned || isError ? "var(--red)" : "var(--green)",
             color: "#fff",
             borderRadius: 4,
             padding: "2px 6px",
@@ -69,6 +71,8 @@ export function CommitCard({ event }: { event: CommitEvent }) {
             ? "⚠ REVERT FAILED"
             : isAbandoned
             ? "✗ ABANDONED"
+            : isError
+            ? "⚠ ERROR"
             : "✓ PASSED"}
         </span>
 

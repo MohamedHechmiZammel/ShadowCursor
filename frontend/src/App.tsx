@@ -1,26 +1,34 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CommitCard } from "./components/CommitCard";
 import { Settings } from "./components/Settings";
 import type { CommitEvent, Config } from "./types";
+
+function upsertCommit(prev: CommitEvent[], incoming: CommitEvent): CommitEvent[] {
+  const idx = prev.findIndex((c) => c.sha === incoming.sha);
+  if (idx >= 0) {
+    const next = [...prev];
+    next[idx] = incoming;
+    return next;
+  }
+  return [incoming, ...prev].slice(0, 200);
+}
 
 export default function App() {
   const [commits, setCommits] = useState<CommitEvent[]>([]);
   const [config, setConfig] = useState<Config>({ threshold: 7.0, watched_repo: ".", static_weight: 0.4, llm_weight: 0.6 });
   const [connected, setConnected] = useState(false);
-  const [stats, setStats] = useState({ total: 0, reverted: 0 });
   const esRef = useRef<EventSource | null>(null);
+
+  const stats = useMemo(() => ({
+    total: commits.length,
+    reverted: commits.filter((c) => c.status === "reverted").length,
+  }), [commits]);
 
   // Load existing commits and config on mount
   useEffect(() => {
     fetch("/commits")
       .then((r) => r.json())
-      .then((data: CommitEvent[]) => {
-        setCommits(data);
-        setStats({
-          total: data.length,
-          reverted: data.filter((c) => c.status === "reverted").length,
-        });
-      })
+      .then((data: CommitEvent[]) => setCommits(data))
       .catch(() => {});
 
     fetch("/config")
@@ -40,11 +48,7 @@ export default function App() {
     es.onmessage = (e) => {
       try {
         const event: CommitEvent = JSON.parse(e.data);
-        setCommits((prev) => [event, ...prev].slice(0, 200));
-        setStats((prev) => ({
-          total: prev.total + 1,
-          reverted: prev.reverted + (event.status === "reverted" ? 1 : 0),
-        }));
+        setCommits((prev) => upsertCommit(prev, event));
       } catch {
         // ignore parse errors
       }
@@ -141,7 +145,7 @@ export default function App() {
             </div>
           </div>
         ) : (
-          commits.map((c) => <CommitCard key={c.sha + c.timestamp} event={c} />)
+          commits.map((c) => <CommitCard key={c.sha} event={c} />)
         )}
       </div>
     </div>

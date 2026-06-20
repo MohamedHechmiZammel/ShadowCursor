@@ -12,6 +12,12 @@ async def monitor_repo(
     commit_queue: asyncio.Queue,
     base_interval: float = 3.0,
 ) -> None:
+    """Poll the git repo for new commits and enqueue (sha, author, message) tuples.
+
+    Detects repo path changes via repo_path_getter and resets the seen-set on change.
+    Uses adaptive backoff: interval grows up to 60s when no new commits are found,
+    and resets to base_interval immediately when new commits appear.
+    """
     seen: set[str] = set()
     current_path: Path | None = None
 

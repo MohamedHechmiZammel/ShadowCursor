@@ -36,7 +36,7 @@ class TestStaticAnalysis:
 
     def test_deleted_test_file_detected(self):
         diff = "--- a/test_foo.py\n+++ /dev/null\n-def test_bar(): pass\n"
-        score, patterns = static_analysis(diff, 5)
+        _, patterns = static_analysis(diff, 5)
         assert any("deleted test files" in p for p in patterns)
 
     def test_clean_diff_zero_score(self):
@@ -61,12 +61,12 @@ class TestStaticAnalysis:
 
     def test_aws_key_detected(self):
         diff = _diff("key = 'AKIAIOSFODNN7EXAMPLE'")
-        score, patterns = static_analysis(diff, 1)
+        _, patterns = static_analysis(diff, 1)
         assert "AWS access key" in patterns
 
     def test_pickle_loads_detected(self):
         diff = _diff("data = pickle.loads(raw)")
-        score, patterns = static_analysis(diff, 1)
+        _, patterns = static_analysis(diff, 1)
         assert any("pickle" in p for p in patterns)
 
 
@@ -114,14 +114,14 @@ class TestLlmJudge:
 
     def test_returns_cached_result(self):
         _llm_cache["abc123"] = (3.0, "cached reasoning", ["cached"])
-        score, reasoning, cats = llm_judge("diff content", "abc123")
+        score, reasoning, _ = llm_judge("diff content", "abc123")
         assert score == 3.0
         assert reasoning == "cached reasoning"
 
     def test_fallback_on_api_exception(self):
         with patch("diff_analyzer.anthropic.Anthropic") as mock_cls:
             mock_cls.return_value.messages.create.side_effect = Exception("network error")
-            score, reasoning, cats = llm_judge("some diff", "sha_fallback_test")
+            score, _, cats = llm_judge("some diff", "sha_fallback_test")
         assert score == 5.0
         assert "analysis-error" in cats
 
