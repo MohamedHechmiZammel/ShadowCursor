@@ -2,40 +2,49 @@ import asyncio
 import re
 import subprocess
 from pathlib import Path
+from typing import Callable
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 async def monitor_repo(
-    repo_path: str,
+    repo_path_getter: Callable[[], str],
     commit_queue: asyncio.Queue,
     base_interval: float = 3.0,
 ) -> None:
     seen: set[str] = set()
-    path = Path(repo_path)
-
-    # Seed seen set with existing commits to avoid re-analyzing history on startup
-    try:
-        result = subprocess.run(
-            ["git", "log", "--format=%H", "-50"],
-            cwd=path,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        seen.update(result.stdout.strip().splitlines())
-    except subprocess.CalledProcessError:
-        pass
+    current_path: Path | None = None
 
     interval = base_interval
     consecutive_empty = 0
 
     while True:
+        new_path = Path(repo_path_getter())
+
+        if new_path != current_path:
+            # Repo changed (or first run) — reset seen set and re-seed from new repo
+            current_path = new_path
+            seen = set()
+            consecutive_empty = 0
+            interval = base_interval
+            try:
+                result = subprocess.run(
+                    ["git", "log", "--format=%H", "-50"],
+                    cwd=current_path,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                seen.update(result.stdout.strip().splitlines())
+            except subprocess.CalledProcessError:
+                pass
+
         await asyncio.sleep(interval)
+
         try:
             result = subprocess.run(
                 ["git", "log", "--format=%H %ae %s", "-20"],
-                cwd=path,
+                cwd=current_path,
                 capture_output=True,
                 text=True,
                 check=True,

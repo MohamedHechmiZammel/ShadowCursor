@@ -114,7 +114,7 @@ async def process_commits() -> None:
 async def lifespan(app: FastAPI):
     global db
     db = await init_db()
-    asyncio.create_task(monitor_repo(config["watched_repo"], commit_queue))
+    asyncio.create_task(monitor_repo(get_repo_path, commit_queue))
     asyncio.create_task(process_commits())
     asyncio.create_task(_broadcast())
     asyncio.create_task(retry_failed_reverts(db, get_repo_path, sse_queue))

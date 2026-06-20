@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Config } from "../types";
 
 interface SettingsProps {
@@ -14,6 +14,13 @@ export function Settings({ config, onUpdate, apiKey = "" }: SettingsProps) {
   const [staticWeight, setStaticWeight] = useState(config.static_weight ?? 0.4);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Sync form fields when the parent config updates (e.g. after /config fetch resolves)
+  useEffect(() => {
+    setThreshold(config.threshold);
+    setRepo(config.watched_repo);
+    setStaticWeight(config.static_weight ?? 0.4);
+  }, [config]);
 
   const llmWeight = parseFloat((1 - staticWeight).toFixed(2));
 
