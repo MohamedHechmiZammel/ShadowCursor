@@ -72,7 +72,7 @@ class TestComputeAndAct:
 
     def test_revert_failure_captured(self):
         err = subprocess.CalledProcessError(1, "git revert")
-        err.stderr = b"error: could not revert"
+        err.stderr = "error: could not revert"  # text=True makes stderr a str
         with patch("risk_scorer.subprocess.run") as mock_run:
             mock_run.side_effect = err
             event = compute_and_act(
