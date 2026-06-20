@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+sse-starlette
+anthropic
+python-dotenv
+aiosqlite
+slowapi
+pytest
+pytest-asyncio
+httpx
